@@ -1,0 +1,24 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function userDoc() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function isAdmin() { return signedIn() && userDoc().role == 'admin'; }
+    function isJudge() { return signedIn() && userDoc().role == 'judge'; }
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow write: if false;
+    }
+    match /competitions/{id} { allow read: if signedIn(); allow write: if isAdmin(); }
+    match /contestants/{id} { allow read: if signedIn(); allow write: if isAdmin(); }
+    match /criteria/{id} { allow read: if signedIn(); allow write: if isAdmin(); }
+    match /scores/{id} {
+      allow read: if isAdmin() || (isJudge() && resource.data.judgeId == userDoc().judgeId);
+      allow create: if isJudge() && request.resource.data.judgeId == userDoc().judgeId
+        && request.resource.data.status == 'submitted'
+        && request.resource.data.keys().hasOnly(['competitionId','contestantId','judgeId','scores','status','submittedAt']);
+      allow update, delete: if isAdmin();
+    }
+    match /settings/results { allow read, write: if isAdmin(); }
+  }
+}
