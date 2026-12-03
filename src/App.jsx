@@ -1,22 +1,60 @@
-import {useMemo,useState} from 'react';
+import {useEffect,useMemo,useState} from 'react';
+import {onAuthStateChanged,signInWithEmailAndPassword,signOut} from 'firebase/auth';
+import {doc,getDoc} from 'firebase/firestore';
 import {NavLink,Route,Routes,Navigate} from 'react-router-dom';
 import {LayoutDashboard,Users,UserRound,SlidersHorizontal,ClipboardList,Trophy,ShieldCheck,LogOut,Menu,X} from 'lucide-react';
-import {firebaseConfigured} from './services/firebase';
+import {auth,db,firebaseConfigured} from './services/firebase';
 import {validateCriteria,rankContestants} from './services/scoring';
 const defaults=[{id:'performance',name:'Performance',weight:40},{id:'creativity',name:'Creativity',weight:30},{id:'presentation',name:'Presentation',weight:20},{id:'impact',name:'Overall Impact',weight:10}];
 const people=[{id:'c1',number:'001',name:'Contestant 01'},{id:'c2',number:'002',name:'Contestant 02'},{id:'c3',number:'003',name:'Contestant 03'}];
 const judgeSlots=Array.from({length:10},(_,i)=>({id:`j${i+1}`,name:`Judge ${i+1}`,email:`judge${i+1}@example.com`}));
 export default function App(){
- const [criteria,setCriteria]=useState(defaults),[contestants,setContestants]=useState(people),[submissions,setSubmissions]=useState([]),[released,setReleased]=useState(false),[role,setRole]=useState('admin'),[judge,setJudge]=useState('j1'),[page,setPage]=useState('Dashboard'),[mobile,setMobile]=useState(false),[notice,setNotice]=useState('');
+ const [user,setUser]=useState(null),[profile,setProfile]=useState(null),[checking,setChecking]=useState(true),[authError,setAuthError]=useState('');
+ useEffect(()=>{
+  if(!firebaseConfigured||!auth||!db){setChecking(false);return;}
+  return onAuthStateChanged(auth,async current=>{
+   setUser(current);
+   if(!current){setProfile(null);setChecking(false);return;}
+   try{
+    const snap=await getDoc(doc(db,'users',current.uid));
+    const data=snap.exists()?snap.data():null;
+    if(!data||!['admin','judge'].includes(data.role)){
+     setAuthError('Walang authorized role ang account na ito. Contact the system administrator.');
+     setProfile(null);setUser(null);await signOut(auth);
+    }else{setProfile(data);setAuthError('');}
+   }catch(error){setAuthError('Unable to verify your account. Please try again.');setProfile(null);setUser(null);await signOut(auth);}
+   finally{setChecking(false);}
+  });
+ },[]);
+ const login=async(email,password)=>{
+  setAuthError('');
+  try{await signInWithEmailAndPassword(auth,email.trim(),password);}
+  catch(error){setAuthError(error.code==='auth/invalid-credential'?'Incorrect email or password.':'Unable to sign in. Check your connection and try again.');}
+ };
+ const logout=()=>signOut(auth);
+ if(!firebaseConfigured||!auth||!db)return <LoginScreen onLogin={login} error="Firebase is not configured. Check the Cloudflare Pages environment variables." disabled/>;
+ if(checking)return <div className="auth-loading">Checking secure session…</div>;
+ if(!user)return <LoginScreen onLogin={login} error={authError}/>;
+ if(!profile)return <div className="auth-loading">Verifying account permissions…</div>;
+ return <Workspace user={user} profile={profile} onLogout={logout}/>;
+}
+function LoginScreen({onLogin,error,disabled=false}){
+ const [email,setEmail]=useState(''),[password,setPassword]=useState(''),[busy,setBusy]=useState(false);
+ const submit=async e=>{e.preventDefault();setBusy(true);await onLogin(email,password);setBusy(false);};
+ return <main className="login-screen"><form className="login-card" onSubmit={submit}><div className="login-brand"><div className="brandmark">JT</div><div><b>JUDGE<span>TRACK</span></b><small>ONLINE TABULATION</small></div></div><div className="login-kicker">SECURE COMPETITION WORKSPACE</div><h1>Welcome back</h1><p>Sign in with your authorized administrator or judge account.</p><label>Email address<input type="email" autoComplete="username" placeholder="name@example.com" value={email} onChange={e=>setEmail(e.target.value)} required disabled={disabled}/></label><label>Password<input type="password" autoComplete="current-password" placeholder="Enter your password" value={password} onChange={e=>setPassword(e.target.value)} required disabled={disabled}/></label>{error&&<div className="login-error">{error}</div>}<button className="primary login-submit" disabled={busy||disabled}>{busy?'Signing in…':'Sign in securely'}</button><small className="login-foot"><ShieldCheck size={14}/> Private scores · Authorized access only</small></form></main>;
+}
+function Workspace({user,profile,onLogout}){
+ const role=profile.role;
+ const [criteria,setCriteria]=useState(defaults),[contestants,setContestants]=useState(people),[submissions,setSubmissions]=useState([]),[released,setReleased]=useState(false),[judge,setJudge]=useState('j1'),[page,setPage]=useState('Dashboard'),[mobile,setMobile]=useState(false),[notice,setNotice]=useState('');
  const rankings=useMemo(()=>{try{return rankContestants(contestants,submissions,criteria)}catch{return []}},[contestants,submissions,criteria]);
- const nav=[['Dashboard',LayoutDashboard],['Contestants',Users],['Judges',UserRound],['Criteria Settings',SlidersHorizontal],['Judge Scoring',ClipboardList],['Tabulation',ShieldCheck],['Results',Trophy]];
+ const nav=[['Dashboard',LayoutDashboard],['Contestants',Users],['Judges',UserRound],['Criteria Settings',SlidersHorizontal],['Judge Scoring',ClipboardList],['Tabulation',ShieldCheck],['Results',Trophy]].filter(([n])=>role==='admin'||['Dashboard','Judge Scoring','Results'].includes(n));
  const notify=t=>{setNotice(t);setTimeout(()=>setNotice(''),2800)};
  return <div className="shell"><aside className={`sidebar ${mobile?'show':''}`}><div className="brand"><div className="brandmark">JT</div><div><b>JUDGE<span>TRACK</span></b><small>ONLINE TABULATION</small></div><button className="mobile-close" onClick={()=>setMobile(false)}><X/></button></div><div className="workspace">● Competition workspace</div><div className="navlabel">WORKSPACE</div>{nav.map(([n,I])=><NavLink key={n} to={'/'+(n==='Dashboard'?'':n.toLowerCase().replaceAll(' ','-'))} end={n==='Dashboard'} className={({isActive})=>'navitem '+(isActive?'active':'')} onClick={()=>{setPage(n);setMobile(false)}}><I size={18}/>{n}</NavLink>)}<div className="sidebottom"><div className="secure"><ShieldCheck/> <span><b>Private scoring</b><small>Judge data is confidential</small></span></div><div className="profile"><b>Administrator</b><small>System owner</small><LogOut size={16}/></div></div></aside>
- <main className="main"><header className="topbar"><button className="menu-btn" onClick={()=>setMobile(true)}><Menu/></button><div><small>WORKSPACE / {page.toUpperCase()}</small><h1>{page}</h1></div><span className="topright">● Private workspace</span></header><div className="content"><div className="demo-banner"><b>Starter preview mode</b><span>{firebaseConfigured?'Firebase configured':'Connect Firebase to enable secure online accounts and cloud storage.'}</span><select value={role} onChange={e=>setRole(e.target.value)}><option value="admin">Preview as Admin</option><option value="judge">Preview as Judge</option></select></div>{notice&&<div className="notice">{notice}</div>}
+ <main className="main"><header className="topbar"><button className="menu-btn" onClick={()=>setMobile(true)}><Menu/></button><div><small>WORKSPACE / {page.toUpperCase()}</small><h1>{page}</h1></div><span className="topright">● Private workspace</span></header><div className="content"><div className="demo-banner"><b>Starter preview mode</b><span>{firebaseConfigured?'Firebase configured':'Connect Firebase to enable secure online accounts and cloud storage.'}</span><span className="signed-in-label">{profile.email||user.email} · {role==='admin'?'Administrator':'Judge'}</span><button className="logout-btn" onClick={onLogout}>Sign out</button></div>{notice&&<div className="notice">{notice}</div>}
  <Routes><Route path="/" element={<><div className="welcome"><div><small>OVERVIEW</small><h2>Competition control center</h2><p>Manage judges, criteria, scoring and official results.</p></div><b className="pill">PRIVATE COMPETITION</b></div><div className="stats"><Stat label="Judges" value="10" sub="Judge slots"/><Stat label="Contestants" value={contestants.length} sub="Active entries"/><Stat label="Scorecards" value={submissions.length} sub="Submitted"/><Stat label="Results" value={released?'Released':'Private'} sub="Admin controlled"/></div><div className="panel"><h3>Competition setup</h3><Info label="Competition type" value="Other / Custom event"/><Info label="Scoring" value="Weighted criteria"/><Info label="Score visibility" value="Judges and admin only"/><Info label="Result release" value={released?'Released':'Locked / confidential'}/></div><div className="panel"><h3>Tabulation preview</h3><RankTable rankings={rankings}/></div></>}/>
- <Route path="/contestants" element={<section className="panel"><h3>Contestant directory</h3><Contestants contestants={contestants} setContestants={setContestants}/></section>}/>
- <Route path="/judges" element={<section className="panel"><h3>Judges directory · 10 slots</h3><div className="cards">{judgeSlots.map(j=><div className="judge" key={j.id}><b>{j.name}</b><small>{j.email}</small><span>Slot reserved</span></div>)}</div><p className="muted">Real accounts must be provisioned through Firebase Authentication before launch.</p></section>}/>
- <Route path="/criteria-settings" element={<section className="panel"><h3>Weighted scoring criteria</h3><Criteria criteria={criteria} setCriteria={setCriteria} notify={notify}/></section>}/>
+ <Route path="/contestants" element={role!=='admin'?<Locked/>:<section className="panel"><h3>Contestant directory</h3><Contestants contestants={contestants} setContestants={setContestants}/></section>}/>
+ <Route path="/judges" element={role!=='admin'?<Locked/>:<section className="panel"><h3>Judges directory · 10 slots</h3><div className="cards">{judgeSlots.map(j=><div className="judge" key={j.id}><b>{j.name}</b><small>{j.email}</small><span>Slot reserved</span></div>)}</div><p className="muted">Real accounts must be provisioned through Firebase Authentication before launch.</p></section>}/>
+ <Route path="/criteria-settings" element={role!=='admin'?<Locked/>:<section className="panel"><h3>Weighted scoring criteria</h3><Criteria criteria={criteria} setCriteria={setCriteria} notify={notify}/></section>}/>
  <Route path="/judge-scoring" element={<Scoring role={role} judge={judge} setJudge={setJudge} contestants={contestants} criteria={criteria} submissions={submissions} setSubmissions={setSubmissions} notify={notify}/>}/>
  <Route path="/tabulation" element={role!=='admin'?<Locked/>:<section className="panel"><h3>Automatic tabulation · Admin only</h3><p className="muted">Weighted average of submitted judge scorecards.</p><RankTable rankings={rankings}/><button className="primary" onClick={()=>{setReleased(!released);notify(released?'Results locked.':'Results marked released in preview.')}}>{released?'Lock results':'Release results'}</button><p className="muted">Preview control only. Production release must be enforced by a trusted backend.</p></section>}/>
  <Route path="/results" element={!released?<Locked/>:<section className="panel"><h3>Official results</h3><RankTable rankings={rankings}/></section>}/><Route path="*" element={<Navigate to="/" replace/>}/></Routes><footer>© 2026 Online Judges Tabulation System <span>Confidential · Authorized access only</span></footer></div></main></div>
